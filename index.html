@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Truco">
+<title>Anotador de truco</title>
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<meta name="theme-color" content="#174535">
+<meta name="claude:search" content="A truco scorekeeper for two teams, in Spanish. Tap a side to add a point, shown as matchsticks in groups of five on a green card table, with malas and buenas, undo, and games to 15 or 30.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@700;900&display=swap">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--ink:#f6f1dc;--gold:#f2c14e;background:#174535}
+*{box-sizing:inherit;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{background:#174535;color:var(--ink);font-family:Alegreya,Georgia,serif;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation;overflow:hidden}
+button,input{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 12px 6px}
+.side{display:flex;flex-direction:column;align-items:center;min-height:0;padding:10px 6px;background:#1f5c47;border:2px solid #2d735a;border-radius:16px;box-shadow:0 8px 0 #0d2b21}
+.side.over{border-color:var(--gold);background:#266b53}
+.name{font-size:1.4rem;font-weight:700;width:100%;text-align:center}
+.score{font-size:3.6rem;font-weight:900;line-height:1.1;text-shadow:0 4px 0 #0d2b21}
+.stage{height:1.4em;color:var(--gold);font-weight:700;font-size:1.1rem}
+.add{flex:1;min-height:0;width:100%;touch-action:none}
+svg{width:100%;height:100%;display:block;overflow:visible}
+.lift{visibility:hidden}
+nav{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;padding:10px 12px 14px}
+nav>button,dialog button{min-height:48px;padding:0 14px;background:#2d735a;border-radius:10px;box-shadow:0 5px 0 #0d2b21;font-weight:700;font-size:1.05rem}
+button:not(.add,#pile):active{transform:translateY(5px);box-shadow:none}
+#trash{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom,0px));height:104px;display:none;place-content:center;text-align:center;pointer-events:none;z-index:8;background:#174535;border:3px dashed #ff9a8a;border-radius:16px;color:#ff9a8a;font-weight:700;font-size:1.2rem}
+#trash.show{display:grid}
+#trash.hot{background:#8f231d;border-style:solid;color:#fff}
+#pile{width:170px;height:104px;touch-action:none;cursor:grab}
+#ghost{position:fixed;width:28px;height:104px;margin:-60px 0 0 -14px;pointer-events:none;z-index:9;transform:rotate(14deg);filter:drop-shadow(10px 14px 0 #0006)}
+button:disabled{opacity:.4}
+dialog{margin:auto;width:min(90vw,340px);background:#1f5c47;color:var(--ink);border:2px solid var(--gold);border-radius:16px;box-shadow:0 10px 0 #0d2b21;padding:22px;text-align:center}
+dialog::backdrop{background:#000a}
+dialog h2{margin-bottom:16px}
+dialog div{display:grid;gap:12px}
+[aria-pressed=true]{background:var(--gold)!important;color:#173b2e}
+:focus-visible{outline:3px solid var(--gold)}
+</style>
+</head>
+<body>
+<main id="board"></main>
+<nav><button id="undo">Deshacer</button><button id="pile" aria-label="Fósforos: arrastrá uno a un equipo"></button><button id="menu">Ajustes</button></nav>
+<dialog id="set"><h2>Ajustes</h2><div>
+<button data-to="15">Partida a 15</button><button data-to="30">Partida a 30</button>
+<button id="reset">Nueva partida</button></div></dialog>
+<dialog id="win"><h2 id="winner"></h2><div><button id="again">Jugar otra</button><button class="close">Corregir</button></div></dialog>
+<script>
+const $=s=>document.querySelector(s);
+let S={to:30,names:['Nosotros','Ellos'],p:[0,0],h:[]};
+try{S={...S,...JSON.parse(localStorage.getItem('truco'))}}catch(e){}
+const save=()=>{try{localStorage.setItem('truco',JSON.stringify(S))}catch(e){}};
+
+// one match from (x1,y1) to its head at (x2,y2), shaded with solid layers
+const match=([x1,y1,x2,y2],c='')=>{const a=Math.atan2(y2-y1,x2-x1)*180/Math.PI;
+const L=(col,w,dx,dy)=>`<line x1="${x1+dx}" y1="${y1+dy}" x2="${x2+dx}" y2="${y2+dy}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/>`;
+const E=(col,rx,ry,dx,dy)=>`<ellipse cx="${x2+dx}" cy="${y2+dy}" rx="${rx}" ry="${ry}" fill="${col}" transform="rotate(${a} ${x2+dx} ${y2+dy})"/>`;
+return `<g class="${c}">${L('#0005',5,3,4)}${E('#0005',7,4.8,3,4)}${L('#b9955a',5.5,0,0)}${L('#f3dfae',2.8,-.7,-.7)}${E('#8f231d',7,5,0,0)}${E('#d44436',5,3.2,-.8,-.8)}${E('#ff9a8a',1.6,1.1,-2,-2)}</g>`};
+const SHAPE=[[22,64,22,12],[18,12,70,12],[68,8,68,60],[72,64,20,64],[24,60,64,16]];
+
+function draw(n){
+  const half=S.to==30, groups=S.to/5;
+  let out='',y=0;
+  for(let g=0;g<groups;g++){
+    if(half&&g==3){out+=`<path d="M8 ${y+6}H82" stroke="#f2c14e" stroke-width="2" stroke-dasharray="4 5"/>`;y+=14}
+    out+=`<g transform="translate(0 ${y})">${SHAPE.slice(0,Math.max(0,n-g*5)).map(x=>match(x)).join('')}</g>`;
+    y+=76;
+  }
+  return `<svg viewBox="0 0 90 ${y}" aria-hidden="true">${out}</svg>`;
+}
+
+$('#board').innerHTML=[0,1].map(i=>`<section class="side">
+<input class="name" maxlength="12" aria-label="Nombre del equipo ${i+1}">
+<div class="score" aria-live="polite"></div><div class="stage"></div>
+<button class="add"></button></section>`).join('');
+
+function render(){
+  document.querySelectorAll('.side').forEach((el,i)=>{
+    const n=S.p[i], half=S.to==30, good=half&&n>15;
+    el.querySelector('.name').value=S.names[i];
+    el.querySelector('.score').textContent=good?n-15:n;
+    el.querySelector('.stage').textContent=half?(good?'buenas':'malas'):'';
+    const b=el.querySelector('.add');
+    b.innerHTML=draw(n);
+    b.setAttribute('aria-label','Sumar un punto a '+S.names[i]);
+  });
+  $('#undo').disabled=!S.h.length;
+  document.querySelectorAll('[data-to]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.to==S.to));
+}
+
+S.h=S.h.filter(Array.isArray);
+const sides=[...document.querySelectorAll('.side')];
+function change(i,d){
+  const n=S.p[i]+d;
+  if(n<0||n>S.to)return;
+  S.h.push([...S.p]);S.p[i]=n;save();render();
+  navigator.vibrate?.(15);
+  if(d>0&&n==S.to){$('#winner').textContent='Ganó '+S.names[i];$('#win').showModal()}
+}
+// move a point from one team to the other, as a single undo step
+function move(i,t){
+  if(!S.p[i]||S.p[t]>=S.to)return;
+  S.h.push([...S.p]);S.p[i]--;S.p[t]++;save();render();
+  if(S.p[t]==S.to){$('#winner').textContent='Ganó '+S.names[t];$('#win').showModal()}
+}
+const sideAt=e=>sides.indexOf(document.elementFromPoint(e.clientX,e.clientY)?.closest('.side'));
+// a loose handful: [bottom x, bottom y, head x, head y], back to front
+$('#pile').innerHTML=`<svg viewBox="0 0 170 104" aria-hidden="true">${[
+  [62,88,16,34],[76,94,40,18],[104,90,150,40],[70,97,66,9],[96,96,128,17],
+  [58,93,88,24],[112,95,84,13],[82,100,110,30],[40,90,108,76],[128,86,54,97]
+].map(x=>match(x)).join('')}</svg>`;
+const trash=document.createElement('div');trash.id='trash';document.body.append(trash);
+
+// from: -1 is the pile, 0 or 1 is a team's tally
+function draggable(el,from){
+  let start,ghost;
+  const end=()=>{ghost?.remove();ghost=start=null;trash.className='';sides.forEach(s=>s.classList.remove('over'));render()};
+  el.onpointerdown=e=>{if(!e.isPrimary)return;start=e;el.setPointerCapture(e.pointerId)};
+  el.onpointermove=e=>{
+    if(!start||e.pointerId!=start.pointerId)return;
+    if(!ghost){
+      if(Math.hypot(e.clientX-start.clientX,e.clientY-start.clientY)<10||(from>=0&&!S.p[from]))return;
+      ghost=document.createElement('div');ghost.id='ghost';
+      ghost.innerHTML=`<svg viewBox="0 0 28 104">${match([14,96,14,10])}</svg>`;
+      document.body.append(ghost);
+      if(from>=0)[...el.querySelectorAll('g g')].pop()?.classList.add('lift');
+    }
+    ghost.style.left=e.clientX+'px';ghost.style.top=e.clientY+'px';
+    const t=sideAt(e);sides.forEach((s,i)=>s.classList.toggle('over',i==t&&i!=from));
+    if(from>=0){
+      const out=t<0;
+      trash.className=out?'show hot':'show';
+      trash.textContent=out?'✕ Soltá para descartar':'↓ Arrastrá afuera para descartar';
+    }
+  };
+  el.onpointerup=e=>{
+    if(!start||e.pointerId!=start.pointerId)return;
+    const dragged=!!ghost,t=sideAt(e);end();
+    if(from<0){if(dragged&&t>=0)change(t,1)}
+    else if(!dragged)change(from,1);
+    else if(t<0)change(from,-1);
+    else if(t!=from)move(from,t);
+  };
+  el.onpointercancel=end;
+}
+draggable($('#pile'),-1);
+sides.forEach((el,i)=>{
+  const b=el.querySelector('.add');
+  draggable(b,i);
+  b.onclick=e=>{if(!e.detail)change(i,1)}; // keyboard
+  el.querySelector('.name').onchange=e=>{S.names[i]=e.target.value.trim()||['Nosotros','Ellos'][i];save();render()};
+});
+const reset=()=>{S.p=[0,0];S.h=[];save();render();$('#set').close();$('#win').close()};
+$('#undo').onclick=()=>{S.p=S.h.pop();save();render()};
+$('#menu').onclick=()=>$('#set').showModal();
+// a tap on the backdrop closes settings
+$('#set').onclick=e=>{
+  const r=$('#set').getBoundingClientRect();
+  if(e.detail&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))$('#set').close();
+};
+$('#again').onclick=reset;
+let armed=false;
+$('#reset').onclick=e=>{
+  if(!armed){armed=true;e.target.textContent='Tocá de nuevo para borrar';return}
+  reset();
+};
+$('#set').onclose=()=>{armed=false;$('#reset').textContent='Nueva partida'};
+document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+document.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>{
+  const to=+b.dataset.to;
+  if(to!=S.to){S.to=to;reset()}
+});
+
+// keep the screen on while playing, where supported
+const awake=()=>navigator.wakeLock?.request('screen').catch(()=>{});
+document.addEventListener('visibilitychange',()=>document.hidden||awake());
+document.addEventListener('click',awake,{once:true});
+render();
+</script>
+</body>
+</html>
